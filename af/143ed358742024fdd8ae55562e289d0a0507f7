@@ -1,0 +1,14 @@
+src/index.ts
+  h_49116a9997f51d 59,62-77,352-382,384-386,396,399-425,562-567,620-625
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "af143ed358742024fdd8ae55562e289d0a0507f7",
+  "prompts": {},
+  "humans": {
+    "h_49116a9997f51d": {
+      "author": "dmirizzi <dmirizzi@paloaltonetworks.com>"
+    }
+  }
+}
