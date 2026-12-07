@@ -56,8 +56,24 @@ interface SnapshotEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Herdr socket helpers
+// Helpers
 // ---------------------------------------------------------------------------
+
+const DEFAULT_LABELS = new Set(["default", "workspace", "untitled", "main", "dlp"]);
+
+/**
+ * Returns true if the label is unset, a default/placeholder name, or matches the workspace ID.
+ * Workspaces with custom summaries should not be overwritten.
+ */
+function isDefaultOrUnsummarized(label?: string, id?: string): boolean {
+  if (!label || !label.trim()) return true;
+  const l = label.trim().toLowerCase();
+  if (DEFAULT_LABELS.has(l)) return true;
+  if (id && l === id.toLowerCase()) return true;
+  if (/^(workspace|space|ws)[\s-_]*\d+$/i.test(l)) return true;
+  return false;
+}
+
 
 function getHerdrSocketPath(): string {
   return (
@@ -333,7 +349,41 @@ async function callPiModel(
 ): Promise<string> {
   const { complete, getModel } = await import("@earendil-works/pi-ai/compat");
 
+  // First priority: check if ctx.model is configured and ready (works with custom providers e.g. anton-gateway, anton)
+  if (ctx.model) {
+    try {
+      const response = await ctx.modelRegistry.complete(
+        ctx.model,
+        {
+          messages: [
+            {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: buildPrompt(context) }],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        {
+          maxTokens: 50,
+        },
+      );
+
+      const text = response.content
+        .filter((c): c is { type: "text"; text: string } => c.type === "text")
+        .map((c) => c.text)
+        .join("\n")
+        .trim();
+
+      if (text) return text;
+    } catch {
+      /* fall through to catalog/candidates */
+    }
+  }
+
   const candidates = [
+    { provider: "anton-gateway", model: "gemini-3.8-flash" },
+    { provider: "anton-gateway", model: "claude-haiku-5-5" },
+    { provider: "anton", model: "anthropic/claude-haiku-5-5" },
     { provider: "openrouter", model: "openai/gpt-4.1-nano" },
     { provider: "openrouter", model: "anthropic/claude-3.5-haiku" },
     { provider: "openrouter", model: "google/gemini-2.0-flash-001" },
@@ -343,37 +393,36 @@ async function callPiModel(
   ];
 
   for (const { provider, model: modelId } of candidates) {
-    const model = getModel(provider, modelId);
+    const model = ctx.modelRegistry.find(provider, modelId) ?? getModel(provider, modelId);
     if (!model) continue;
 
-    const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-    if (!auth?.ok || !auth.apiKey) continue;
+    try {
+      const response = await ctx.modelRegistry.complete(
+        model,
+        {
+          messages: [
+            {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: buildPrompt(context) }],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        {
+          maxTokens: 50,
+        },
+      );
 
-    const response = await complete(
-      model,
-      {
-        messages: [
-          {
-            role: "user" as const,
-            content: [{ type: "text" as const, text: buildPrompt(context) }],
-            timestamp: Date.now(),
-          },
-        ],
-      },
-      {
-        apiKey: auth.apiKey,
-        headers: auth.headers ?? {},
-        env: auth.env,
-      },
-    );
+      const text = response.content
+        .filter((c): c is { type: "text"; text: string } => c.type === "text")
+        .map((c) => c.text)
+        .join("\n")
+        .trim();
 
-    const text = response.content
-      .filter((c): c is { type: "text"; text: string } => c.type === "text")
-      .map((c) => c.text)
-      .join("\n")
-      .trim();
-
-    if (text) return text;
+      if (text) return text;
+    } catch {
+      continue;
+    }
   }
 
   throw new Error("No pi model available with valid API key");
@@ -510,6 +559,12 @@ export default function (pi: ExtensionAPI) {
       const socketPath = getHerdrSocketPath();
 
       for (const ws of workspaces) {
+        // Skip workspaces that already have a custom summary/label unless forced
+        if (!isDefaultOrUnsummarized(ws.label, ws.id)) {
+          ctx.ui.notify?.(`Skipping ${ws.id} (already named "${ws.label}")`, "info");
+          continue;
+        }
+
         try {
           ctx.ui.setStatus(
             "herdr-summarizer",
@@ -562,6 +617,12 @@ export default function (pi: ExtensionAPI) {
       const results: string[] = [];
 
       for (const ws of workspaces) {
+        // Skip workspaces that already have a custom summary/label
+        if (!isDefaultOrUnsummarized(ws.label, ws.id)) {
+          results.push(`- ${ws.id}: kept "${ws.label}" (already summarized)`);
+          continue;
+        }
+
         try {
           const name = await summarizeWorkspace(ws, ctx);
           await renameWorkspace(socketPath, ws.id, name);
